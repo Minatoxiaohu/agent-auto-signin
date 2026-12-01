@@ -21,7 +21,7 @@ Topics 建议：`automation` `checkin` `signin` `agent` `workbuddy` `trae` `mini
 
 | 平台 | 每日奖励 | 凭据来源 | 接口 | 脚本 |
 |------|---------|---------|------|------|
-| WorkBuddy | 100 积分 | 桌面端写出的明文会话文件 | `{endpoint}/v2/billing/meter/daily-checkin` | `workbuddy_signin.py` |
+| WorkBuddy | 100 积分 | 桌面端写出的会话文件，token 为 `$wbEncrypted` 信封（AES-256-GCM；密钥由客户端原生存储模块保管，脚本借客户端 Electron 运行时取用） | `{endpoint}/v2/billing/meter/daily-checkin` | `workbuddy_signin.py` |
 | Trae CN（原 SOLO CN） | 200 积分 | `storage.json` 加密登录态（AES-128-CBC 本地解密） | `api.trae.cn/.../checkin_credits/{status,claim}` | `trae_signin.py` |
 | MiniMax Code | 400 积分（连签第 4/7 天 1000） | 新版（≥2026-10-19）：`~/.minimax/auth/<env>/<region>/mcode-public/auth.json` 的 OAuth token（`mmoat_` 前缀）；旧版回退 webview leveldb JWT | `agent.minimax.cn/.../signin/{status,claim}` | `minimax_signin.py` |
 | 百度搭子 DuMate | 500 积分 | `auth.json` 加密 Cookie（AES-256-GCM 本地解密） | `console.bce.baidu.com/api/dumate/points/{loginBonusInfo,loginBonus}` | `dumate_signin.py` |
@@ -29,6 +29,17 @@ Topics 建议：`automation` `checkin` `signin` `agent` `workbuddy` `trae` `mini
 
 ### 客户端版本相关注意事项
 
+- **WorkBuddy 自 2026-09-20 起把 `auth.accessToken` / `refreshToken` 改为加密信封**
+  （`{"$wbEncrypted":1,"envelope":"<base64>"}`，AES-256-GCM）。同目录 `*.info` 历史备份里的
+  明文 token 早已过期，继续回退只会拿到误导性的 `401`。脚本现在的取法：读主凭据文件的信封 →
+  向客户端原生存储模块要 `atRestSecretKey`（用客户端自带的 Electron 运行时
+  `ELECTRON_RUN_AS_NODE` 调 `process._linkedBinding("electron_browser_workbuddy_storage").loggerGet()`，
+  密钥由客户端钥匙串保护，脚本不落地、不打印）→ `key=sha256(atRestSecretKey)` 做 AES-256-GCM 解密。
+  因此 **WorkBuddy 端现在需要 `pip install cryptography`**，且本机要装着 WorkBuddy 客户端
+  （默认 `/Applications/WorkBuddy.app`，可用 `WORKBUDDY_APP_PATH` 覆盖）。
+- **Trae 自 2026-12 起 status 多返回 `did_checked_in`（本设备今日已签）**：实测此时
+  `checked_in` 仍是 `false`，而 `claim` 会回 HTTP 200 +「当前设备今日已经签到，请明日再来哦～」。
+  脚本已把两者都按 `ALREADY` 处理——旧版会把文案误判成 `ERROR`，让每日任务天天报红。
 - **Trae 已更名为 Trae CN**（2026-10-14）：App 从 `TRAE SOLO CN.app` 变为 `Trae CN.app`，数据目录同步变为
   `~/Library/Application Support/Trae CN/`，`product.json` 的 `packageType` 变为 `TRAE_CN`
   （客户端据此发 `req_source=1`，旧值 2 会被拒）。脚本自动读取 `product.json` 的 `appVersion` / `packageType`，
@@ -74,7 +85,7 @@ python3 scripts/dumate_signin.py status
 python3 scripts/teleagent_signin.py status
 ```
 
-环境要求：Python 3.8+；Trae 与 TeleAgent 解密用到 `openssl` 命令行（macOS/Linux 自带）；TeleAgent 的 leveldb 回退路径用到 `strings`（同样自带）；百度搭子解密需要 `pip install cryptography`，其余脚本零依赖。
+环境要求：Python 3.8+；Trae 与 TeleAgent 解密用到 `openssl` 命令行（macOS/Linux 自带）；TeleAgent 的 leveldb 回退路径用到 `strings`（同样自带）；百度搭子与 WorkBuddy（2026-09 起为加密凭据）解密需要 `pip install cryptography`，其余脚本零依赖。
 
 ## 输出契约（供 Agent / 程序解析）
 
@@ -97,6 +108,30 @@ python3 scripts/teleagent_signin.py status
 | `ERROR` / `UNKNOWN` | 接口或脚本异常 | 是 |
 
 退出码：`0` 正常（含 ALREADY）、`1` 硬失败、`2` 用法/凭据错误。**任何情况下脚本都不会打印 token。**
+
+## 常见问题：WorkBuddy 报 `NO_AUTH` / `401`
+
+2026-09-20 起 WorkBuddy 桌面端把会话 token 加密成 `$wbEncrypted` 信封，明文只存在于
+升级前的历史备份里（早已过期）。脚本不再回退到备份，而是按下面的链路解密：
+
+```
+~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info
+  └─ auth.accessToken = {$wbEncrypted:1, envelope:"<base64(JSON)>"}
+       suite/keyId/nonce/authTag/ciphertext（AES-256-GCM）
+密钥：客户端原生存储模块的 atRestSecretKey（受客户端钥匙串保护）
+      → 用 WorkBuddy.app 自带的 Electron 运行时（ELECTRON_RUN_AS_NODE）调
+        process._linkedBinding("electron_browser_workbuddy_storage").loggerGet() 取得
+      → key = sha256(atRestSecretKey字符串)，AAD 按客户端 buildAuthenticatedContextAad 复刻
+```
+
+| 现象 | 原因与处理 |
+|------|-----------|
+| `NO_AUTH ... 解密需要 cryptography` | `pip install cryptography` |
+| `NO_AUTH ... 取不到客户端 at-rest 密钥` | 本机没装 WorkBuddy（默认 `/Applications/WorkBuddy.app`），可设 `WORKBUDDY_APP_PATH`；或手工给 `WORKBUDDY_AT_REST_SECRET` |
+| `401` | token 本身已过期/被风控：打开 WorkBuddy 桌面端刷新一次登录态 |
+| `NO_AUTH ... asym-v1 信封` | 客户端又升级了加密方案，需按新协议适配 |
+
+> 探测密钥只是只读调用客户端自己的运行时，不会启动 GUI、不会修改客户端任何文件，也不会打印密钥。
 
 ## 常见问题：TeleAgent 报 `NO_SESSION` / `NO_AUTH`
 
@@ -160,6 +195,8 @@ token 写回文件**，与服务端的 refresh token 轮换机制兼容，因此
 
 - **只走接口，不模拟 GUI**：GUI 自动化在 macOS 上会触发权限问题和窗口状态异常（踩过的坑已记录在脚本注释里）。
 - **凭据零拷贝**：直接读本机桌面端已写出的凭据文件，不要求用户手工导出任何 secret。
+- **借用客户端运行时解密钥**（WorkBuddy 端）：at-rest 密钥被客户端钥匙串锁住、也不落明文文件，
+  脚本改用客户端自带的 Electron 运行时只读地问一句 `loggerGet()`，既不需要 GUI、也不复制密钥到磁盘。
 - **时间预算机制**（WorkBuddy 端）：受计划任务 ExecutionTimeLimit 启发，自设运行预算确保总能写出结果，不会无声死掉。
 - **沙箱友好**：用「试读 1 字节」代替 `os.path.exists()`，绕开部分 Agent 执行沙箱对受保护路径的假阴性。
 

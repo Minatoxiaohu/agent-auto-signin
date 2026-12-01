@@ -1,12 +1,12 @@
 # 集成指南：把 agent-auto-signin 接入你的 Agent 产品
 
-本项目的三个脚本都是**无状态 CLI**：读本机凭据 → 调官方接口 → 输出一行 JSON → 按结果给退出码。这个契约让它可以嵌进任何能跑子进程的宿主：Agent 自动化、Skill 系统、cron、CI 都行。
+本项目的五个脚本都是**无状态 CLI**：读本机凭据 → 调官方接口 → 输出一行 JSON → 按结果给退出码。这个契约让它可以嵌进任何能跑子进程的宿主：Agent 自动化、Skill 系统、cron、CI 都行。
 
 ---
 
 ## 通用约定（所有集成方式共守）
 
-1. **逐端独立**：三个脚本互不依赖，一端失败（如登录过期）不影响其余两端。
+1. **逐端独立**：五个脚本互不依赖，一端失败（如登录过期）不影响其余各端。
 2. **幂等**：同一端重复执行只返回 `ALREADY`，不会重复计分，调度重叠也无害。
 3. **不打印凭据**：任何模式、任何错误路径都不会输出 token/JWT，日志可安全留存。
 4. **result → 动作映射**（宿主侧建议的处理策略）：
@@ -37,7 +37,7 @@ S=<本项目路径>/scripts
 汇报要求：分三行逐端汇报，格式「N. 端名：report 内容」；即使某端失败也要单独写清 result 与原因，禁止合并成一句话。
 - 接口均幂等，返回 ALREADY 表示今天已领过，正常非失败。
 - NO_SESSION/NO_AUTH 表示对应端登录态失效：提醒重新登录该客户端。
-- 不要尝试 GUI 模拟点击，三端都只走接口。
+- 不要尝试 GUI 模拟点击，五端都只走接口。
 ```
 
 调度建议：每天 00:01（积分通常 0 点刷新）。在 WorkBuddy 的自动化配置里选「每天」+ 00:01 即可。
@@ -61,7 +61,7 @@ S=<本项目路径>/scripts
 
 ```bash
 crontab -e
-# 每天00:01 跑三端，结果追加到日志
+# 每天00:01 跑五端，结果追加到日志
 1 0 * * * cd /path/to/agent-auto-signin && LANG=en_US.UTF-8 PYTHONUTF8=1 python3 scripts/run_all.py >> signin.log 2>&1
 ```
 
@@ -88,10 +88,12 @@ launchd 的 `ExecutionTimeLimit` 默认 10 分钟会强杀进程；WorkBuddy 端
 | 变量 | 作用 |
 |------|------|
 | `WORKBUDDY_AUTH_FILE` | 指向 `workbuddy-desktop.info` 会话文件 |
+| `WORKBUDDY_APP_PATH` | WorkBuddy 应用包路径（默认 `/Applications/WorkBuddy.app`，用于取 at-rest 密钥） |
+| `WORKBUDDY_AT_REST_SECRET` | 手工指定 WorkBuddy at-rest 密钥（跳过向客户端探测，仅在特殊环境用） |
 | `TRAE_STORAGE_FILE` | 指向 Trae 的 `storage.json` |
 | `MINIMAX_LS_LEVELDB` | 指向 MiniMax 的 `Local Storage/leveldb` 目录（旧版回退路径） |
 | `MINIMAX_OAUTH_AUTH_FILE` | 指向 MiniMax 新版 OAuth 凭据 `auth.json`（默认自动探测 `~/.minimax/auth/*/*/*/auth.json`） |
-| `MINIMAX_DESKTOP_VERSION` | MiniMax 桌面端版本号（默认 3.1.6，仅影响风控头，可按客户端实际版本覆盖） |
+| `MINIMAX_DESKTOP_VERSION` | MiniMax 桌面端版本号（默认 3.1.19，仅影响风控头，可按客户端实际版本覆盖） |
 | `DUMATE_AUTH_DIR` | 指向 DuMate 数据目录（含 `auth.json` 与 `.cookie-key`） |
 | `TELEAGENT_DATA_DIR` | 指向 TeleAgent userData 目录（默认 `~/.local/share/TeleAgent`；`TELEAGENT_USER_DATA` 为同义别名） |
 | `TELEAGENT_APP_VERSION` | TeleAgent 客户端版本号（默认自动读 app 的 Info.plist，仅影响 `x-app-version` 头） |
@@ -100,7 +102,7 @@ launchd 的 `ExecutionTimeLimit` 默认 10 分钟会强杀进程；WorkBuddy 端
 
 ## 安全须知
 
-> **依赖说明**：百度搭子（DuMate）端需要 `pip install cryptography`（AES-GCM 解密）；WorkBuddy / Trae / MiniMax / TeleAgent 四端零第三方依赖（Trae 与 TeleAgent 用系统自带 `openssl`，TeleAgent 的 leveldb 回退路径额外用 `strings`）。
+> **依赖说明**：百度搭子（DuMate）端与 WorkBuddy 加密凭据解密需要 `pip install cryptography`（AES-GCM 解密）；Trae / MiniMax / TeleAgent 三端零第三方依赖（Trae 与 TeleAgent 用系统自带 `openssl`，TeleAgent 的 leveldb 回退路径额外用 `strings`）。
 
 - 脚本只**读取**本机凭据，不写入、不上传、不打印。
 - 把日志文件（`signin.log`）加入 `.gitignore`，避免把含积分/账号信息的运行记录提交进仓库。

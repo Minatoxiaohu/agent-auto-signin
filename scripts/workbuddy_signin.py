@@ -14,6 +14,17 @@
 凭据文件由桌面端登录后自动写入；脚本按平台自动探测，或用环境变量
 WORKBUDDY_AUTH_FILE 指定。任何模式下都不会打印令牌，可安全分享。
 
+⚠️ 2026-09-20 起客户端把 auth.accessToken / refreshToken 改成加密信封
+（{$wbEncrypted:1, envelope:"<base64>"}，AES-256-GCM）；同目录 *.info 历史备份里的
+明文 token 早已过期，继续用只会换来误导性的 401。现在的取法：
+  1. 读主凭据文件里的信封（keyId/nonce/authTag/ciphertext）；
+  2. 向客户端的原生存储模块要 atRestSecretKey——用客户端自带的 Electron 运行时
+     （ELECTRON_RUN_AS_NODE）调 process._linkedBinding("electron_browser_workbuddy_storage")
+     .loggerGet()，密钥由客户端钥匙串保护，脚本不落地、不打印；
+  3. key = sha256(atRestSecretKey 字符串)，AES-256-GCM 解出 accessToken。
+  解密需要 `pip install cryptography`（AES-GCM 无法用 openssl CLI 完成）。
+  atRest 密钥也可用 WORKBUDDY_AT_REST_SECRET 手工指定，客户端路径用 WORKBUDDY_APP_PATH 覆盖。
+
 用法：
   python signin.py auto     # 每日自动化：签到 + 成长中心（领旅行礼物/派Buddy/开盲盒/领任务奖）
   python signin.py silent   # 同 auto，但结果写日志文件而非 stdout（配合 pythonw.exe 静默运行）
@@ -23,10 +34,12 @@ WORKBUDDY_AUTH_FILE 指定。任何模式下都不会打印令牌，可安全分
   python signin.py all      # 查签到状态 + 领取（调试）
 """
 
-import glob
+import base64
+import hashlib
 import json
 import os
 import ssl
+import subprocess
 import sys
 import time
 import urllib.error
@@ -107,25 +120,16 @@ def _readable(path):
         return False
 
 
-def _has_plain_token(path):
-    """会话文件的 auth.accessToken 是否为明文字符串。
-
-    客户端约 2026-09-20 起把 token 改写为加密信封（{$wbEncrypted:1, envelope:...}），
-    明文字符串时代此判断恒真；信封格式无法直接用，需要回退到旧备份文件。
-    """
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return isinstance((data.get("auth") or {}).get("accessToken"), str)
-    except Exception:
-        return False
-
-
 def find_auth_file():
-    """按平台探测 WorkBuddy 桌面端写出的登录凭据文件，支持环境变量覆盖。
+    """按平台探测 WorkBuddy 桌面端写出的会话文件，支持环境变量覆盖。
 
     返回 (path_or_None, looked_in) —— looked_in 始终是脚本实际检查过的路径列表，
     供 NO_AUTH 报错时显示，避免与代码实现漂移。
+
+    ⚠️ 客户端约 2026-09-20 起把 auth.accessToken 改写为加密信封
+    （{$wbEncrypted:1, envelope:"..."}），同目录 *.info 历史备份里的明文 token 早已过期。
+    早期版本会「回退到最新的明文备份」，结果拿过期令牌换来一个误导性的 401；
+    现在只读主文件，解密失败就如实报错（见 decrypt_envelope）。
     """
     override = os.environ.get("WORKBUDDY_AUTH_FILE")
     if override:
@@ -141,18 +145,166 @@ def find_auth_file():
     ]
     for c in candidates:
         if _readable(c):
-            if _has_plain_token(c):
-                return c, candidates
-            # 主文件是加密信封格式 → 回退到同目录按修改时间最新的、仍含明文 token 的备份
-            d = os.path.dirname(c)
-            backups = sorted(
-                (p for p in glob.glob(os.path.join(d, "*.info")) if os.path.abspath(p) != os.path.abspath(c)),
-                key=os.path.getmtime, reverse=True)
-            for b in backups:
-                if _has_plain_token(b):
-                    return b, candidates
-            return c, candidates  # 没有明文备份，返回原文件让上层报 NO_SESSION
+            return c, candidates
     return None, candidates
+
+
+# --------------------------------------------------------------------------
+# 加密凭据解密（2026-09 起的 $wbEncrypted 信封）
+# --------------------------------------------------------------------------
+
+ENVELOPE_MARK = "$wbEncrypted"
+# at-rest 密钥（atRestSecretKey）由客户端原生存储模块保管，不落明文文件、也不在
+# login keychain 的可见条目里（走的是带签名绑定的钥匙串），只能让客户端自己交出来。
+# 实测最稳的取法：用客户端自带的 Electron 运行时（ELECTRON_RUN_AS_NODE）直接调
+# process._linkedBinding("electron_browser_workbuddy_storage").loggerGet()。
+APP_DIR_CANDIDATES = (
+    "/Applications/WorkBuddy.app",
+    os.path.expanduser("~/Applications/WorkBuddy.app"),
+)
+PROBE_JS = ('const b=process._linkedBinding("electron_browser_workbuddy_storage");'
+            'const raw=(b.loggerGet&&b.loggerGet())||{};'
+            'let r={};try{r=typeof raw==="string"?JSON.parse(raw):raw}catch(e){}'
+            'process.stdout.write(JSON.stringify({secret:r.atRestSecretKey||"",version:r.version||0}));')
+PROBE_TIMEOUT = 25
+
+# 逆向自客户端 src.js：
+#   u = "WB-AAD\0"；h={file:"WBEF1",field:"WBEV1"}；m={file:1,field:2}
+#   AAD = u + [1] + LP("WBEV1") + LP("sym-v1") + uint32(suite) + LP(keyId)
+#         + [2] + [0]（无 sequence）+ [0]（无 final）
+AAD_PREFIX = b"WB-AAD\x00"
+AAD_FRAME_FIELD = b"\x02"
+
+
+def _lp(data):
+    """客户端 encodeLengthPrefixed：uint32 长度 + 原文。"""
+    return len(data).to_bytes(4, "big") + data
+
+
+def _field_aad(key_id):
+    """复刻客户端 buildAuthenticatedContextAad(keyId, 1, {framing:'field'}, 'sym-v1')。"""
+    return (AAD_PREFIX + b"\x01" + _lp(b"WBEV1") + _lp(b"sym-v1")
+            + (1).to_bytes(4, "big") + _lp(key_id.encode("ascii"))
+            + AAD_FRAME_FIELD + b"\x00" + b"\x00")
+
+
+def _electron_binaries(app_dir):
+    """列出 app 包内可执行的 Electron 主程序（打包名可能是 Electron / WorkBuddy）。"""
+    if os.name == "nt":
+        names = ["WorkBuddy.exe", "Electron.exe"]
+        for name in names:
+            p = os.path.join(app_dir, name)
+            if _readable(p):
+                yield p
+        return
+    exec_name = ""
+    plist = os.path.join(app_dir, "Contents", "Info.plist")
+    if _readable(plist):
+        try:
+            proc = subprocess.run(["/usr/libexec/PlistBuddy", "-c", "Print :CFBundleExecutable", plist],
+                                  capture_output=True, timeout=5)
+            exec_name = proc.stdout.decode("utf-8", "replace").strip()
+        except Exception:
+            exec_name = ""
+    for name in (exec_name, "WorkBuddy", "Electron"):
+        if not name:
+            continue
+        p = os.path.join(app_dir, "Contents", "MacOS", name)
+        if _readable(p):
+            yield p
+
+
+def _at_rest_secret():
+    """取客户端 at-rest 密钥；返回 (secret, 来源)。
+
+    优先环境变量覆盖（WORKBUDDY_AT_REST_SECRET），否则借客户端自己的 Electron 运行时
+    向原生存储模块要。整段只读、不改客户端任何文件；探测失败就返回 None。
+    """
+    override = os.environ.get("WORKBUDDY_AT_REST_SECRET")
+    if override:
+        return override.strip(), "env"
+    app_env = os.environ.get("WORKBUDDY_APP_PATH")
+    dirs = [app_env] if app_env else list(APP_DIR_CANDIDATES)
+    env = dict(os.environ, ELECTRON_RUN_AS_NODE="1")
+    for app_dir in dirs:
+        for binary in _electron_binaries(app_dir):
+            try:
+                proc = subprocess.run([binary, "-e", PROBE_JS], capture_output=True,
+                                      timeout=PROBE_TIMEOUT, env=env)
+            except Exception:
+                continue
+            try:
+                data = json.loads(proc.stdout.decode("utf-8", "replace").strip() or "{}")
+            except Exception:
+                continue
+            secret = (data.get("secret") or "").strip()
+            if secret:
+                return secret, "client-native"
+    return None, None
+
+
+def _candidate_keys(secret):
+    """atRestSecretKey → AES 密钥。
+
+    客户端 normalizeAtRestKeyPayload 里做 key = sha256(atRestSecretKey 字符串)，
+    实测 keyId 与信封一致；同时保留「口令本身就是 32B 密钥」的形态做兜底。
+    """
+    yield hashlib.sha256(secret.encode("utf-8")).digest()
+    try:
+        raw = base64.b64decode(secret, validate=True)
+    except Exception:
+        return
+    if len(raw) == 32:
+        yield raw
+
+
+def decrypt_envelope(envelope_b64):
+    """解密 $wbEncrypted 信封，返回 (明文, 失败原因)。"""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        return None, ("新版凭据是 AES-256-GCM 信封，解密需要 cryptography："
+                      "pip install cryptography")
+    try:
+        env = json.loads(base64.b64decode(envelope_b64))
+        if env.get("scheme") == "asym-v1":
+            return None, "凭据用了 asym-v1 信封（客户端新版加密方案），当前脚本尚未支持"
+        key_id = env["keyId"]
+        nonce = base64.b64decode(env["nonce"])
+        tag = base64.b64decode(env["authTag"])
+        ct = base64.b64decode(env["ciphertext"])
+    except Exception as e:
+        return None, "凭据信封格式异常（%s）" % type(e).__name__
+
+    secret, _src = _at_rest_secret()
+    if not secret:
+        return None, ("凭据已加密，但取不到客户端 at-rest 密钥。需要本机安装并登录 WorkBuddy"
+                      "（默认 /Applications/WorkBuddy.app），或用 WORKBUDDY_AT_REST_SECRET 手工指定")
+    aad = _field_aad(key_id)
+    for key in _candidate_keys(secret):
+        if hashlib.sha256(key).hexdigest()[:16] != key_id:
+            continue  # keyId 对不上，直接淘汰，避免用错密钥试解密
+        try:
+            text = AESGCM(key).decrypt(nonce, ct + tag, aad).decode("utf-8", "replace").strip()
+        except Exception:
+            continue
+        if text:
+            return text, None
+    return None, "at-rest 密钥与凭据信封不匹配（客户端可能已更换密钥方案）"
+
+
+def session_token(session):
+    """取 accessToken，兼容明文与 $wbEncrypted 信封两种形态。
+
+    返回 (token, source, error)；source ∈ {"plain", "encrypted"}。
+    """
+    tok = (session.get("auth") or {}).get("accessToken")
+    if isinstance(tok, str) and tok:
+        return tok, "plain", None
+    if isinstance(tok, dict) and tok.get(ENVELOPE_MARK) == 1 and isinstance(tok.get("envelope"), str):
+        token, err = decrypt_envelope(tok["envelope"])
+        return token, "encrypted", err
+    return None, None, "登录凭据中没有 accessToken，请重新登录 WorkBuddy 桌面端"
 
 
 def load_session(auth_file):
@@ -160,10 +312,8 @@ def load_session(auth_file):
         return json.load(f)
 
 
-def build_headers(session):
-    auth = session.get("auth") or {}
+def build_headers(session, token):
     account = session.get("account") or {}
-    token = auth.get("accessToken")
     uid = account.get("uid")
     if not token or not uid:
         raise ValueError("NO_SESSION: 本地未找到有效登录会话")
@@ -177,6 +327,7 @@ def build_headers(session):
     if account.get("enterpriseId"):
         headers["X-Enterprise-Id"] = account["enterpriseId"]
         headers["X-Tenant-Id"] = account["enterpriseId"]
+    auth = session.get("auth") or {}
     if auth.get("domain"):
         headers["X-Domain"] = auth["domain"]
     return headers
@@ -717,8 +868,14 @@ def _run(action):
              action)
         return 2
 
+    token, token_source, token_error = session_token(session)
+    if not token:
+        emit({"result": "NO_AUTH", "report": token_error,
+              "auth_file": auth_file, "credential": token_source or "missing"}, action)
+        return 2
+
     try:
-        headers = build_headers(session)
+        headers = build_headers(session, token)
     except ValueError as e:
         emit({"result": "NO_SESSION", "report": str(e)}, action)
         return 1

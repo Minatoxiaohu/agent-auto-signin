@@ -77,7 +77,7 @@ APP_JSON_CANDIDATES = [
     "/Applications/Trae CN.app/Contents/Resources/app/product.json",
     "/Applications/TRAE SOLO CN.app/Contents/Resources/app/product.json",
 ]
-DEFAULT_APP_VERSION = "3.4.3"
+DEFAULT_APP_VERSION = "3.4.28"
 # packageType 决定 req_source（见 detect_req_source）
 SOLO_PACKAGE_TYPES = {"SOLO_CN", "SOLO_I18N", "SOLO_CN_ENTERPRISE"}
 
@@ -359,8 +359,11 @@ def checkin(claim=False):
     credits_now = sbody.get("credits")
     suffix = "（当前积分 %s）" % credits_now if credits_now is not None else ""
     diag = {"app_version": APP_VERSION, "package_type": PACKAGE_TYPE,
-            "req_source": detect_req_source()}
-    if sbody.get("checked_in"):
+            "req_source": detect_req_source(),
+            "checked_in": sbody.get("checked_in"), "did_checked_in": sbody.get("did_checked_in")}
+    # 2026-12 起 status 多返回 did_checked_in（本设备今日已签）；实测此时 checked_in 仍为
+    # false，而 claim 会回「当前设备今日已经签到」。两者任一为真都按已签处理。
+    if sbody.get("checked_in") or sbody.get("did_checked_in"):
         return 0, {"result": "ALREADY", "report": "今日已签过%s" % suffix,
                    "credits": credits_now, "diag": diag}
 
@@ -390,6 +393,11 @@ def checkin(claim=False):
         return 0, {"result": "CLAIMED", "report": show + tail, "credits": credits_after,
                    "diag": diag}
     msg = (cbody.get("message") or json.dumps(cbody, ensure_ascii=False)[:120]) if isinstance(cbody, dict) else str(cbody)
+    # 幂等：claim 对「今天已领过」返回 HTTP 200 + 业务文案（如「当前设备今日已经签到，请明日再来哦～」），
+    # 不带专门错误码；这类情形按 ALREADY 处理，不能报 ERROR，否则每日定时任务会天天报红。
+    if "已经签到" in msg or "已签到" in msg or "已领取" in msg:
+        return 0, {"result": "ALREADY", "report": "今日已签过（服务端判定：%s）" % msg,
+                   "credits": credits_now, "diag": diag}
     if isinstance(cbody, dict) and cbody.get("code") == 9074:
         return 1, {"result": "ERROR", "report": "领取失败：%s（已重试 %d 次；服务端限流。"
                 "若持续出现，先核对 product.json 的 appVersion=%s 与 packageType=%s 是否已变"

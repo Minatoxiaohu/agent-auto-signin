@@ -75,7 +75,7 @@ JWT_RE = re.compile(rb"eyJ[A-Za-z0-9_\-\.]{80,}")
 REQUEST_TIMEOUT = 20
 LOCK_STALE_SEC = 30
 # 桌面端实际使用的 UA（客户端 api 日志里的真实值）
-DESKTOP_VERSION = os.environ.get("MINIMAX_DESKTOP_VERSION", "3.1.6")
+DESKTOP_VERSION = os.environ.get("MINIMAX_DESKTOP_VERSION", "3.1.19")
 
 
 def emit(out):

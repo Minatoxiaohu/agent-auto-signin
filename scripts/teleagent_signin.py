@@ -63,7 +63,7 @@ PATH_STATUS = "/user/portal/companyStore/v2/checkDayTask"
 PATH_CLAIM = "/user/portal/companyStore/checkTask?type=daily_login"
 PATH_CENTER = "/user/portal/companyStore/userCenter"
 REQUEST_TIMEOUT = 20
-DEFAULT_APP_VERSION = "2.7.1"
+DEFAULT_APP_VERSION = "3.1.0"
 CLAIM_VERIFY_DELAYS = (0.8, 1.8, 3.0)
 
 # safeStorage 的 keychain 服务名候选（Electron 用 app.getName()，改版后可能变）
