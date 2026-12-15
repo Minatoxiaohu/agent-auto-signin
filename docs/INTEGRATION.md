@@ -97,12 +97,15 @@ launchd 的 `ExecutionTimeLimit` 默认 10 分钟会强杀进程；WorkBuddy 端
 | `DUMATE_AUTH_DIR` | 指向 DuMate 数据目录（含 `auth.json` 与 `.cookie-key`） |
 | `TELEAGENT_DATA_DIR` | 指向 TeleAgent userData 目录（默认 `~/.local/share/TeleAgent`；`TELEAGENT_USER_DATA` 为同义别名） |
 | `TELEAGENT_APP_VERSION` | TeleAgent 客户端版本号（默认自动读 app 的 Info.plist，仅影响 `x-app-version` 头） |
+| `QODER_DATA_DIR` | Qoder userData 目录（默认 `~/Library/Application Support/com.qodercn.app.stable`） |
+| `QODER_TOKEN` | 直接指定 Qoder accessToken（跳过凭据读取，仅调试） |
+| `QODER_SAFE_STORAGE_PASSWORD` | Linux 下 Qoder safeStorage 口令（默认 `peanuts`） |
 | `WORKBUDDY_SIGNIN_LOG` | silent 模式日志路径 |
 | `WORKBUDDY_BUDGET_SECONDS` | WorkBuddy 端运行时间预算（默认 420s） |
 
 ## 安全须知
 
-> **依赖说明**：百度搭子（DuMate）端与 WorkBuddy 加密凭据解密需要 `pip install cryptography`（AES-GCM 解密）；Trae / MiniMax / TeleAgent 三端零第三方依赖（Trae 与 TeleAgent 用系统自带 `openssl`，TeleAgent 的 leveldb 回退路径额外用 `strings`）。
+> **依赖说明**：百度搭子（DuMate）端与 WorkBuddy 加密凭据解密需要 `pip install cryptography`（AES-GCM 解密）；Trae / MiniMax / TeleAgent / Qoder 四端零第三方依赖（Trae 与 TeleAgent 用系统自带 `openssl`，TeleAgent 的 leveldb 回退路径额外用 `strings`）。
 
 - 脚本只**读取**本机凭据，不写入、不上传、不打印。
 - 把日志文件（`signin.log`）加入 `.gitignore`，避免把含积分/账号信息的运行记录提交进仓库。

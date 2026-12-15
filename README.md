@@ -1,21 +1,21 @@
 # agent-auto-signin
 
-> WorkBuddy / Trae / MiniMax Code / 百度搭子（DuMate）/ TeleAgent 五款 AI 桌面端的每日免费积分自动领取脚本。
+> WorkBuddy / Trae / MiniMax Code / 百度搭子（DuMate）/ TeleAgent / Qoder 六款 AI 桌面端的每日免费积分自动领取脚本。
 > 纯官方接口实现、幂等可重复执行，支持一键接入任意 Agent 自动化流程。
 
 ## 项目简介
 
-五个 AI 桌面端产品每天都有「签到领积分」活动（WorkBuddy 每日 100 分、Trae 每日 200 分、MiniMax Code 每日 400 分、百度搭子每日 500 分、TeleAgent 每日 100 分），手动签到容易忘、积分会浪费。本项目读取各桌面端**本机已有的登录凭据**，直接调用官方签到接口完成领取——不开 GUI、不模拟点击、不需要客户端保持运行。
+六个 AI 桌面端产品每天都有「签到领积分」活动（WorkBuddy 每日 100 分、Trae 每日 200 分、MiniMax Code 每日 400 分、百度搭子每日 500 分、TeleAgent 每日 100 分、Qoder 每日 100 Credits），手动签到容易忘、积分会浪费。本项目读取各桌面端**本机已有的登录凭据**，直接调用官方签到接口完成领取——不开 GUI、不模拟点击、不需要客户端保持运行。
 
 > 💡 **项目缘起**：WorkBuddy 端的积分领取方案（凭据定位 + 接口协议）来自 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 的启发，在此致谢；Trae、MiniMax Code、百度搭子与 TeleAgent 端为本项目独立逆向实现。
 
 **About 建议文案（GitHub 仓库描述）：**
 
 ```
-WorkBuddy / Trae / MiniMax Code / 百度搭子 / TeleAgent 五端每日签到自动领取脚本：纯接口实现、幂等安全，支持集成到 WorkBuddy 自动化、任意 Agent Skill 或系统 crontab。
+WorkBuddy / Trae / MiniMax Code / 百度搭子 / TeleAgent / Qoder 六端每日签到自动领取脚本：纯接口实现、幂等安全，支持集成到 WorkBuddy 自动化、任意 Agent Skill 或系统 crontab。
 ```
 
-Topics 建议：`automation` `checkin` `signin` `agent` `workbuddy` `trae` `minimax` `dumate` `teleagent` `python`
+Topics 建议：`automation` `checkin` `signin` `agent` `workbuddy` `trae` `minimax` `dumate` `teleagent` `qoder` `python`
 
 ## 支持的平台
 
@@ -26,6 +26,7 @@ Topics 建议：`automation` `checkin` `signin` `agent` `workbuddy` `trae` `mini
 | MiniMax Code | 400 积分（连签第 4/7 天 1000） | 新版（≥2026-10-19）：`~/.minimax/auth/<env>/<region>/mcode-public/auth.json` 的 OAuth token（`mmoat_` 前缀）；旧版回退 webview leveldb JWT | `agent.minimax.cn/.../signin/{status,claim}` | `minimax_signin.py` |
 | 百度搭子 DuMate | 500 积分 | `auth.json` 加密 Cookie（AES-256-GCM 本地解密） | `console.bce.baidu.com/api/dumate/points/{loginBonusInfo,loginBonus}` | `dumate_signin.py` |
 | TeleAgent（星辰超级智能体） | 100 积分 | `app-auth/token.json` 的 Electron safeStorage 密文（keychain 口令 + AES-128-CBC 本地解密）；失败时回退 `Partitions/*/Local Storage/leveldb` 提取 | `agent.teleai.com.cn/superCowork/sapi/user/portal/companyStore/{v2/checkDayTask,checkTask?type=daily_login}` | `teleagent_signin.py` |
+| Qoder CN | 100 Credits（每日 10:00 UTC+8 刷新，领取后 30 天有效） | `auth.v1.dat` 的 Electron safeStorage 密文（keychain 条目 `Qoder CN App Safe Storage`：口令 + AES-128-CBC 本地解密，与 TeleAgent 同款） | `openapi.qoder.com.cn/sash/api/v1/me/campaigns`（查）+ `.../campaigns/{id}/claim`（领） | `qoder_signin.py` |
 
 ### 客户端版本相关注意事项
 
@@ -62,12 +63,19 @@ Topics 建议：`automation` `checkin` `signin` `agent` `workbuddy` `trae` `mini
 - **TeleAgent 的领取接口是「静默幂等」的**：今日已领时 `checkTask` 仍返回
   `{"code":200,"msg":"success","data":[]}`，**没有任何错误码**。因此脚本以「领取后重查
   `v2/checkDayTask` 的 `claimed_today` 是否翻转」为唯一成功判据，无证据不报 CLAIMED。
+- **Qoder 走 campaign 活动体系，鉴权头 `Cosy-ClientType` 必须是数字字符串 `"10"`**：
+  逆向客户端 `xL()`（`Qc.clientType=10`）得到。曾按社区线索用 `"qoderapp"`（那是 QCS 配置
+  命名空间的 clientType，非网关鉴权用），导致 `/sash/api/v1/me/campaigns` 恒返回空列表
+  （`claimable:false`），把「有可领活动」误读成「无活动」；改回 `"10"` 立即返回当天的
+  `CLAIM_BENEFIT` 活动。脚本在 `campaigns` 里找 `actionType=CLAIM_BENEFIT & benefit.kind=CREDITS`
+  的项，对 `claimStatus=CLAIMABLE` 的 `POST .../campaigns/{id}/claim`；回执 `replayed=true`
+  或状态已 `CLAIMED` 按幂等处理。凭据 `auth.v1.dat` 的解密与 TeleAgent 同款（safeStorage）。
 
 
 ## 快速开始
 
 ```bash
-# 五端全部执行（推荐，幂等可重复跑）
+# 六端全部执行（推荐，幂等可重复跑）
 python3 scripts/run_all.py
 
 # 只跑某一端
@@ -76,6 +84,7 @@ python3 scripts/trae_signin.py auto
 python3 scripts/minimax_signin.py auto
 python3 scripts/dumate_signin.py auto
 python3 scripts/teleagent_signin.py auto
+python3 scripts/qoder_signin.py auto
 
 # 调试子命令
 python3 scripts/workbuddy_signin.py status   # 只查状态
@@ -83,9 +92,10 @@ python3 scripts/trae_signin.py status
 python3 scripts/minimax_signin.py status
 python3 scripts/dumate_signin.py status
 python3 scripts/teleagent_signin.py status
+python3 scripts/qoder_signin.py status
 ```
 
-环境要求：Python 3.8+；Trae 与 TeleAgent 解密用到 `openssl` 命令行（macOS/Linux 自带）；TeleAgent 的 leveldb 回退路径用到 `strings`（同样自带）；百度搭子与 WorkBuddy（2026-09 起为加密凭据）解密需要 `pip install cryptography`，其余脚本零依赖。
+环境要求：Python 3.8+；Trae、TeleAgent 与 Qoder 解密用到 `openssl` 命令行（macOS/Linux 自带）；TeleAgent 的 leveldb 回退路径用到 `strings`（同样自带）；百度搭子与 WorkBuddy（2026-09 起为加密凭据）解密需要 `pip install cryptography`，其余脚本零依赖。
 
 ## 输出契约（供 Agent / 程序解析）
 
