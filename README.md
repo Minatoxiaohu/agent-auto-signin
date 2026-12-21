@@ -54,6 +54,13 @@ Topics 建议：`automation` `checkin` `signin` `agent` `workbuddy` `trae` `mini
   脚本已适配新版，并支持 `minimax_signin.py login`（device flow + PKCE）重新授权。
   ⚠️ refresh token 是**轮换制**，服务端每次刷新都换发新 token、旧 token 立即作废，
   脚本刷新后必须原子写回 `auth.json`，切勿"只调 refresh 不写回"（会导致客户端自登出）。
+- **DuMate 的领取接口按 `dumate-version` 头校验最低版本**：客户端 `buildRequestHeaders()` 会带
+  `channel: dumate-client` 和 `dumate-version: <客户端版本>`。脚本早期只带 Cookie/csrftoken，
+  `GET loginBonusInfo` 正常但 `POST loginBonus` 恒返回 HTTP 200 + `code 410105`
+  「您当前版本无法参加此活动，请更新成最新版本」——服务端把「缺版本头」当成旧版本拒绝，
+  和客户端是否真过期无关（手动领正常、Cookie 有效即可复现）。脚本现在从
+  `/Applications/DuMate.app/Contents/Info.plist` 动态读 `CFBundleShortVersionString` 带上该头，
+  客户端升级自动跟随，可用 `DUMATE_VERSION` 覆盖；不要硬编码版本号。
 - **TeleAgent 的凭据目录是 `~/.local/share/TeleAgent`**（不是 `Application Support`，后者是空壳）。
   主路读 `users/<userHash>/app-auth/token.json`，用 Electron safeStorage 的方式解密
   （macOS：keychain 条目 `TeleAgent Safe Storage` → PBKDF2-HMAC-SHA1(pw, "saltysalt", 1003, 16B)

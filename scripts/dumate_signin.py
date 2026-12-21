@@ -23,6 +23,7 @@ cookie 有效期较长（BDUSS 等至次年 10 月）；失效时重新登录桌
 import base64
 import json
 import os
+import plistlib
 import sys
 import urllib.error
 import urllib.request
@@ -32,6 +33,28 @@ DATA_DIR = os.path.join("Library", "Application Support", "qianfan-desktop-app")
 REQUEST_TIMEOUT = 20
 CSRF_COOKIE = "bce-user-info"
 COOKIE_HOST = "console.bce.baidu.com"
+APP_BUNDLE = "/Applications/DuMate.app"
+CLIENT_CHANNEL = "dumate-client"
+
+
+def get_client_version():
+    """读取 DuMate 桌面端版本号，供 dumate-version 请求头使用。
+
+    服务端按该头校验最低版本：缺失时 POST loginBonus 返回 code 410105
+    「您当前版本无法参加此活动，请更新成最新版本」（GET 状态接口不校验）。
+    动态读取 Info.plist，客户端升级后脚本自动跟随，不硬编码版本号。
+    可用 DUMATE_VERSION 环境变量覆盖；读不到时返回 None（请求不带该头）。
+    """
+    override = os.environ.get("DUMATE_VERSION")
+    if override:
+        return override
+    plist = os.path.join(APP_BUNDLE, "Contents", "Info.plist")
+    try:
+        with open(plist, "rb") as f:
+            info = plistlib.load(f)
+        return info.get("CFBundleShortVersionString") or info.get("CFBundleVersion")
+    except Exception:
+        return None
 
 
 def emit(out):
@@ -87,14 +110,19 @@ def build_auth(cookies, hostname=COOKIE_HOST):
     return cookie_str, csrf
 
 
-def request(path, cookie_str, csrf, method="GET", body=None):
+def request(path, cookie_str, csrf, method="GET", body=None, version=None):
     headers = {
         "Content-Type": "application/json",
         "X-Requested-With": "XMLHttpRequest",
         "Origin": API_BASE,
         "Referer": API_BASE + "/",
         "Cookie": cookie_str,
+        # 客户端 webClient.buildRequestHeaders() 会带这两个头；服务端按
+        # dumate-version 校验最低版本，缺失则 POST 领取被拒（code 410105）。
+        "channel": CLIENT_CHANNEL,
     }
+    if version:
+        headers["dumate-version"] = version
     if csrf:
         headers["csrftoken"] = csrf
     data = json.dumps(body).encode() if body is not None else None
@@ -128,7 +156,8 @@ def checkin(claim=False):
     if not cookie_str:
         return 1, {"result": "NO_SESSION", "report": "本地 Cookie 为空或已全部失效，请重新登录百度搭子桌面端"}
 
-    scode, sbody = request("api/dumate/points/loginBonusInfo", cookie_str, csrf)
+    version = get_client_version()
+    scode, sbody = request("api/dumate/points/loginBonusInfo", cookie_str, csrf, version=version)
     if scode == -1:
         return 1, {"result": "NETWORK", "report": "网络不可达，签到跳过（%s）" % (sbody.get("error") or "")}
     if scode in (401, 403) or sbody.get("code") == "Unauthorized":
@@ -147,7 +176,7 @@ def checkin(claim=False):
     if not claim:
         return 0, {"result": "PENDING", "report": "今日未签到%s" % tail}
 
-    ccode, cbody = request("api/dumate/points/loginBonus", cookie_str, csrf, method="POST")
+    ccode, cbody = request("api/dumate/points/loginBonus", cookie_str, csrf, method="POST", version=version)
     if ccode == -1:
         return 1, {"result": "NETWORK", "report": "领取请求未能送达，下次自动重试"}
     if ccode in (401, 403):
@@ -162,7 +191,7 @@ def checkin(claim=False):
             show = "签到成功（本次已发放每日奖励）"
         return 0, {"result": "CLAIMED", "report": show + tail, "total_points": total}
     # 已签过的业务幂等：重查一次状态按 ALREADY 处理
-    scode2, sbody2 = request("api/dumate/points/loginBonusInfo", cookie_str, csrf)
+    scode2, sbody2 = request("api/dumate/points/loginBonusInfo", cookie_str, csrf, version=version)
     if 200 == scode2 and sbody2.get("success") and (sbody2.get("result") or {}).get("hasIssued"):
         result2 = sbody2["result"]
         return 0, {"result": "ALREADY", "report": "今日已签过（累计 %s 积分）" % result2.get("totalPoints"),
